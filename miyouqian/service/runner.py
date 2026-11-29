@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from ..core import device as devicelib
-from ..core.config import find_account, save_config
+from ..core.config import account_task_config, find_account, has_account_tasks, save_config
 from ..core.http import ApiClient
 from ..core.region import REGION_CN, REGION_OS, account_region
 from ..overseas.checkin import HoyolabCheckin
@@ -57,9 +57,10 @@ def run_tasks(
         add("没有配置账号，已跳过。")
         return output
     should_emit = bool(emit or emit_component)
-    features = config.get("features", {})
 
-    def run_cn_account(client: ApiClient, account: dict[str, Any]) -> None:
+    # 任务开关按账号算：账号有独立的 tasks 就用合并后的生效配置，否则沿用全局那份
+    def run_cn_account(client: ApiClient, account: dict[str, Any], effective: dict[str, Any]) -> None:
+        features = effective.get("features", {})
         if not bbs_only and features.get("game_checkin", True):
             run_stage(
                 "游戏社区签到",
@@ -67,7 +68,7 @@ def run_tasks(
                 "游戏社区失败项：",
                 lambda: GameCheckin(
                     client,
-                    config,
+                    effective,
                     account,
                     emit=(lambda message: add(message, "game")) if should_emit else None,
                 ).run(only_games=only_games),
@@ -79,7 +80,7 @@ def run_tasks(
                 "云游戏失败项：",
                 lambda: CloudGameCheckin(
                     client,
-                    config,
+                    effective,
                     account,
                     emit=(lambda message: add(message, "cloud")) if should_emit else None,
                 ).run(),
@@ -91,13 +92,14 @@ def run_tasks(
                 "米游币失败项：",
                 lambda: BbsTasks(
                     client,
-                    config,
+                    effective,
                     account,
                     emit=(lambda message: add(message, "bbs")) if should_emit else None,
                 ).run(),
             )
 
-    def run_os_account(client: ApiClient, account: dict[str, Any]) -> None:
+    def run_os_account(client: ApiClient, account: dict[str, Any], effective: dict[str, Any]) -> None:
+        features = effective.get("features", {})
         if not bbs_only and features.get("game_checkin", True):
             run_stage(
                 "游戏社区签到",
@@ -105,7 +107,7 @@ def run_tasks(
                 "游戏社区失败项：",
                 lambda: HoyolabCheckin(
                     client,
-                    config,
+                    effective,
                     account,
                     emit=(lambda message: add(message, "game")) if should_emit else None,
                 ).run(only_games=only_games),
@@ -128,9 +130,12 @@ def run_tasks(
     device = config.get("device")
     wants_bbs_fp = (
         not games_only
-        and features.get("bbs_tasks", False)
         and isinstance(device, dict)
-        and any(account_region(account) == REGION_CN for account in accounts)
+        and any(
+            account_region(account) == REGION_CN
+            and bool(account_task_config(config, account).get("features", {}).get("bbs_tasks", False))
+            for account in accounts
+        )
     )
     with ApiClient() as client:
         if wants_bbs_fp and devicelib.needs_fp(device):
@@ -142,6 +147,9 @@ def run_tasks(
             region = account_region(account)
             suffix = "（国际服）" if region == REGION_OS else ""
             add(f"# 账号 {index}/{len(accounts)}: {account.get('name', '未命名')}{suffix}")
-            runners[region](client, account)
+            effective = account_task_config(config, account)
+            if has_account_tasks(account):
+                add("   本账号使用独立任务配置", "task")
+            runners[region](client, account, effective)
     save_config(config_path, config)
     return output

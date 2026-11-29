@@ -110,6 +110,8 @@ let pushModalEl = null;       // 弹窗遮罩层元素
 let pushModalDraft = null;    // 弹窗里还没保存的输入；点「保存」前不写进 config
 let taskModalKind = null;     // 当前在弹窗里配置的任务（game / cloud / bbs）
 let taskModalEl = null;
+let accountTaskModalEl = null; // 账号任务弹窗遮罩层
+let accountTaskIndex = null;   // 正在编辑的账号下标
 let qqBindState = null;
 let qqBindTimer = null;
 let qqBindTarget = "";
@@ -851,6 +853,266 @@ async function saveTaskModal() {
   closeTaskModal();
   renderTaskButtons();
   showToast(`${label} 已保存`);
+}
+
+// ---------------------------------------------------------------------------
+// 账号任务弹窗：给单个账号指定要跑哪些任务（缺省跟随全局）
+// ---------------------------------------------------------------------------
+function accountTaskDraft(account) {
+  const tasks = account.tasks || {};
+  const features = tasks.features || {};
+  const games = tasks.games || {};
+  const cloudGames = tasks.cloud_games || {};
+  const bbs = tasks.bbs || {};
+  return {
+    custom: hasAccountCustomTasks(account),
+    features: {
+      game_checkin: Boolean(features.game_checkin ?? config.features?.game_checkin ?? true),
+      cloud_game_checkin: Boolean(
+        features.cloud_game_checkin ?? config.features?.cloud_game_checkin ?? false,
+      ),
+      bbs_tasks: Boolean(features.bbs_tasks ?? config.features?.bbs_tasks ?? false),
+    },
+    games: new Set(games.enabled ?? config.games?.enabled ?? []),
+    cloudGames: new Set(cloudGames.enabled ?? config.cloud_games?.enabled ?? []),
+    bbs: {
+      checkin: Boolean(bbs.checkin ?? config.bbs?.checkin ?? true),
+      read: Boolean(bbs.read ?? config.bbs?.read ?? false),
+      like: Boolean(bbs.like ?? config.bbs?.like ?? false),
+      share: Boolean(bbs.share ?? config.bbs?.share ?? false),
+    },
+    forums: new Set(
+      (bbs.forums ?? config.bbs?.forums ?? defaultBbsForums).map((id) => String(id)),
+    ),
+    blackList: formatBlackList(games.black_list ?? config.games?.black_list ?? {}),
+  };
+}
+
+function openAccountTaskModal(index) {
+  collectConfig();
+  const account = config.accounts?.[index];
+  if (!account) return;
+  if (accountTaskModalEl) closeAccountTaskModal();
+  if (taskModalEl) closeTaskModal();
+  if (pushModalEl) closePushChannelModal();
+  accountTaskIndex = index;
+  const draft = accountTaskDraft(account);
+  const overlay = document.createElement("div");
+  overlay.className = "modal-overlay";
+  overlay.innerHTML = `
+    <div class="modal-card choice-dialog task-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="accTaskTitle">
+      <div class="modal-head">
+        <div>
+          <strong id="accTaskTitle">${escapeHtml(accountLabel(account))} · 任务</strong>
+          <p data-acc-task-state></p>
+        </div>
+        <button class="ghost icon-only" type="button" data-acc-task-close title="关闭">
+          <svg><use href="#i-x"></use></svg>
+        </button>
+      </div>
+      <div class="choice-modal-body">
+        <label class="check-row">
+          <input id="accTaskCustom" type="checkbox" ${draft.custom ? "checked" : ""} />
+          <span>单独配置这个账号的任务</span>
+        </label>
+        <div data-acc-task-body>
+          <div class="task-group" id="accGameTaskGroup">
+            <label class="check-row">
+              <input id="accGameCheckin" type="checkbox" ${draft.features.game_checkin ? "checked" : ""} />
+              <span>游戏社区签到</span>
+            </label>
+            <div class="choice-toggles cols-3" id="accGameChips"></div>
+          </div>
+          <div class="task-group" id="accCloudTaskGroup">
+            <label class="check-row">
+              <input id="accCloudGameCheckin" type="checkbox" ${draft.features.cloud_game_checkin ? "checked" : ""} />
+              <span>云游戏签到</span>
+            </label>
+            <div class="choice-toggles cols-3" id="accCloudGameChips"></div>
+          </div>
+          <div class="task-group" id="accBbsTaskGroup">
+            <label class="check-row">
+              <input id="accBbsTasks" type="checkbox" ${draft.features.bbs_tasks ? "checked" : ""} />
+              <span>米游币任务</span>
+            </label>
+            <div class="choice-toggles cols-4">
+              <label class="choice-toggle"><input id="accBbsCheckin" type="checkbox" ${draft.bbs.checkin ? "checked" : ""} /><span>社区签到</span></label>
+              <label class="choice-toggle"><input id="accBbsRead" type="checkbox" ${draft.bbs.read ? "checked" : ""} /><span>看帖</span></label>
+              <label class="choice-toggle"><input id="accBbsLike" type="checkbox" ${draft.bbs.like ? "checked" : ""} /><span>点赞</span></label>
+              <label class="choice-toggle"><input id="accBbsShare" type="checkbox" ${draft.bbs.share ? "checked" : ""} /><span>分享</span></label>
+            </div>
+            <div class="choice-toggles cols-3" id="accBbsForumChips"></div>
+          </div>
+          <div class="task-group">
+            <label class="check-row"><span>游戏黑名单（可选）</span></label>
+            <textarea id="accTaskBlackList" class="task-blacklist" rows="3" placeholder="genshin: 100000001, 100000002">${escapeHtml(draft.blackList)}</textarea>
+          </div>
+          <p class="task-note">只有打开「单独配置」才会保存这些设置；关闭后该账号完全跟随全局。云游戏与米游币仅对国服账号生效。</p>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="ghost" type="button" data-acc-task-close>取消</button>
+        <button class="primary" type="button" data-acc-task-save>
+          <svg><use href="#i-save"></use></svg>
+          <span>保存</span>
+        </button>
+      </div>
+    </div>
+  `;
+  const toast = document.querySelector(".toast");
+  document.body.insertBefore(overlay, toast || null);
+  accountTaskModalEl = overlay;
+  closeOnBackdropClick(overlay, closeAccountTaskModal);
+  overlay.querySelectorAll("[data-acc-task-close]").forEach((button) => {
+    button.addEventListener("click", () => closeAccountTaskModal());
+  });
+  overlay.querySelector("[data-acc-task-save]").addEventListener("click", () => {
+    saveAccountTaskModal().catch((error) => showToast(error.message));
+  });
+  overlay.addEventListener("change", () => updateAccountTaskDependencyState());
+  document.addEventListener("keydown", accountTaskKeydown);
+  renderAccountTaskBody(draft);
+  updateAccountTaskDependencyState();
+}
+
+function accountTaskKeydown(event) {
+  if (event.key === "Escape") closeAccountTaskModal();
+}
+
+function closeAccountTaskModal() {
+  if (!accountTaskModalEl) return;
+  document.removeEventListener("keydown", accountTaskKeydown);
+  accountTaskModalEl.remove();
+  accountTaskModalEl = null;
+  accountTaskIndex = null;
+}
+
+function renderAccountTaskBody(draft) {
+  const gameHost = $("accGameChips");
+  if (gameHost) {
+    gameHost.innerHTML = gameOptions
+      .map(
+        ([key, label]) => `
+        <label class="choice-toggle">
+          <input type="checkbox" data-acc-game="${key}" ${draft.games.has(key) ? "checked" : ""} />
+          <span>${label}</span>
+        </label>
+      `,
+      )
+      .join("");
+  }
+  const cloudHost = $("accCloudGameChips");
+  if (cloudHost) {
+    cloudHost.innerHTML = cloudGameOptions
+      .map(([key, label, disabled, reason]) => {
+        const title = reason ? ` title="${escapeAttr(reason)}"` : "";
+        return `
+        <label class="choice-toggle ${disabled ? "is-disabled" : ""}"${title}>
+          <input type="checkbox" data-acc-cloud-game="${key}" ${draft.cloudGames.has(key) ? "checked" : ""} ${disabled ? 'data-acc-unavailable="1" disabled' : ""} />
+          <span>${label}</span>
+        </label>
+      `;
+      })
+      .join("");
+  }
+  const forumHost = $("accBbsForumChips");
+  if (forumHost) {
+    forumHost.innerHTML = bbsForumOptions
+      .map(
+        ([key, label]) => `
+        <label class="choice-toggle">
+          <input type="checkbox" data-acc-bbs-forum="${key}" ${draft.forums.has(String(key)) ? "checked" : ""} />
+          <span>${label}</span>
+        </label>
+      `,
+      )
+      .join("");
+  }
+}
+
+function updateAccountTaskDependencyState() {
+  const custom = $("accTaskCustom");
+  if (!custom) return;
+  const state = accountTaskModalEl?.querySelector("[data-acc-task-state]");
+  if (state) {
+    state.textContent = custom.checked ? "使用这个账号自己的任务配置" : "跟随全局任务配置";
+  }
+  const body = accountTaskModalEl?.querySelector("[data-acc-task-body]");
+  if (!body) return;
+  body.querySelectorAll("input, textarea").forEach((input) => {
+    input.disabled = custom.checked ? input.hasAttribute("data-acc-unavailable") : true;
+  });
+  if (!custom.checked) return;
+  setTaskGroupDisabled("accGameTaskGroup", "[data-acc-game]", !$("accGameCheckin")?.checked);
+  setTaskGroupDisabled(
+    "accCloudTaskGroup",
+    "[data-acc-cloud-game]:not([data-acc-unavailable])",
+    !$("accCloudGameCheckin")?.checked,
+  );
+  setTaskGroupDisabled(
+    "accBbsTaskGroup",
+    "#accBbsCheckin, #accBbsRead, #accBbsLike, #accBbsShare, [data-acc-bbs-forum]",
+    !$("accBbsTasks")?.checked,
+  );
+}
+
+async function saveAccountTaskModal() {
+  const index = accountTaskIndex;
+  if (index === null) return;
+  const account = config.accounts?.[index];
+  if (!account) {
+    closeAccountTaskModal();
+    return;
+  }
+  const custom = Boolean($("accTaskCustom")?.checked);
+  const before = account.tasks ? JSON.parse(JSON.stringify(account.tasks)) : null;
+  if (custom) {
+    account.tasks = {
+      features: {
+        game_checkin: Boolean($("accGameCheckin")?.checked),
+        cloud_game_checkin: Boolean($("accCloudGameCheckin")?.checked),
+        bbs_tasks: Boolean($("accBbsTasks")?.checked),
+      },
+      games: {
+        enabled: checkedInputValues("[data-acc-game]", (input) => input.dataset.accGame),
+        black_list: parseBlackList($("accTaskBlackList")?.value || ""),
+      },
+      cloud_games: {
+        enabled: checkedInputValues(
+          "[data-acc-cloud-game]:not([data-acc-unavailable])",
+          (input) => input.dataset.accCloudGame,
+        ),
+      },
+      bbs: {
+        checkin: Boolean($("accBbsCheckin")?.checked),
+        read: Boolean($("accBbsRead")?.checked),
+        like: Boolean($("accBbsLike")?.checked),
+        share: Boolean($("accBbsShare")?.checked),
+        forums: checkedInputValues("[data-acc-bbs-forum]", (input) =>
+          Number(input.dataset.accBbsForum),
+        ),
+      },
+    };
+  } else if (account.tasks) {
+    delete account.tasks;
+  }
+  // 保存时账号列表是从 DOM 重建的，先把新值写回卡片上的隐藏字段
+  const hidden = document.querySelector(
+    `.account-row[data-index="${index}"] [data-account-tasks-value]`,
+  );
+  if (hidden) hidden.value = accountTasksValue(account);
+  try {
+    await autoSaveConfig();
+  } catch (error) {
+    if (before) account.tasks = before;
+    else delete account.tasks;
+    if (hidden) hidden.value = accountTasksValue(account);
+    showToast(error.message);
+    return;
+  }
+  closeAccountTaskModal();
+  renderAccounts();
+  showToast(custom ? "该账号的任务配置已保存" : "该账号已改为跟随全局");
 }
 
 function pushChannelFields(provider, channel) {
@@ -1600,6 +1862,11 @@ function renderAccounts() {
       revealAccount(index);
     });
   });
+  document.querySelectorAll("[data-account-tasks]").forEach((button) => {
+    button.addEventListener("click", () => {
+      openAccountTaskModal(Number(button.dataset.accountTasks));
+    });
+  });
   document.querySelectorAll("[data-cancel-account]").forEach((button) => {
     button.addEventListener("click", async () => {
       const index = Number(button.dataset.cancelAccount);
@@ -1757,6 +2024,8 @@ function accountCard(account, index) {
   const cloudCount = overseas ? 0 : accountCloudCount(account);
   const cloudOpen = !overseas && expandedCloudAccounts.has(index);
   const regionControl = accountRegionControl(account, index, editing, loggedIn);
+  const customTasks = hasAccountCustomTasks(account);
+  const customChip = customTasks ? `<span class="acc-chip on">独立任务</span>` : "";
   const nameField = editing
     ? `<input class="acc-edit-input" data-field="name" type="text" maxlength="10" placeholder="最多 10 字" value="${escapeAttr(account.name || "")}" />`
     : `<span class="acc-name-text">${escapeHtml(accountLabel(account))}</span>
@@ -1771,7 +2040,7 @@ function accountCard(account, index) {
     : "点「登录方式」扫码或验证码登录";
   // 编辑态还没有登录按钮，只留名字长度提示；登录引导等保存后再出现
   const meta = loggedIn
-    ? `<span class="acc-uid">UID ${escapeHtml(account.stuid)}</span>${cloudChip}`
+    ? `<span class="acc-uid">UID ${escapeHtml(account.stuid)}</span>${cloudChip}${customChip}`
     : editing
       ? ""
       : `<span>还没有登录，${loginHint}</span>`;
@@ -1783,6 +2052,10 @@ function accountCard(account, index) {
     : `<button class="ghost ${cloudOpen || cloudCount ? "is-active" : ""}" type="button" data-toggle-cloud="${index}" title="云游戏签到凭证">
          <svg><use href="#i-cloud"></use></svg>
          <span>云游戏凭证</span>
+       </button>`;
+  const taskButton = `<button class="ghost ${customTasks ? "is-active" : ""}" type="button" data-account-tasks="${index}" title="这个账号运行哪些任务">
+         <svg><use href="#i-play"></use></svg>
+         <span>任务</span>
        </button>`;
   const actions = editing
     ? `<span class="spacer"></span>
@@ -1798,7 +2071,7 @@ function accountCard(account, index) {
          <svg><use href="#${overseas ? "i-edit" : "i-phone"}"></use></svg>
          <span>${loginLabel}</span>
        </button>
-       ${cloudButton}
+       ${cloudButton}${taskButton}
        <span class="spacer"></span>
        <button class="ghost icon-only" type="button" data-edit-account="${index}" title="编辑账号名">
          <svg><use href="#i-edit"></use></svg>
@@ -1830,6 +2103,7 @@ function accountCard(account, index) {
       <input data-field="mid" type="hidden" value="${escapeAttr(account.mid || "")}" />
       <textarea class="hidden-field" data-field="cookie">${escapeHtml(account.cookie || "")}</textarea>
       ${overseas ? accountCloudGameHiddenFields(account.cloud_games?.tokens || {}) : accountCloudGameFields(account, index)}
+      <input type="hidden" data-account-tasks-value="1" value="${escapeAttr(accountTasksValue(account))}" />
       <div class="account-login-slot" data-login-slot="${index}"></div>
     </article>
   `;
@@ -1874,6 +2148,53 @@ function accountCloudGameHiddenFields(tokens) {
     <input data-account-cloud-token="genshin" type="hidden" value="${escapeAttr(tokens.genshin || "")}" />
     <input data-account-cloud-token="zzz" type="hidden" value="${escapeAttr(tokens.zzz || "")}" />
   `;
+}
+
+// ---------------------------------------------------------------------------
+// 账号级任务配置：卡片上用隐藏字段带着 tasks，保存时不会被 DOM 重建冲掉
+// ---------------------------------------------------------------------------
+function hasAccountCustomTasks(account) {
+  return Boolean(account?.tasks && Object.keys(account.tasks).length);
+}
+
+function accountTasksValue(account) {
+  return hasAccountCustomTasks(account) ? JSON.stringify(account.tasks) : "";
+}
+
+function parseAccountTasks(raw) {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function parseBlackList(text) {
+  const result = {};
+  String(text || "")
+    .split(/\r?\n/)
+    .forEach((line) => {
+      const match = line.trim().match(/^([A-Za-z0-9_]+)\s*[:：]\s*(.+)$/);
+      if (!match) return;
+      const uids = match[2]
+        .split(/[,，\s]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+      if (uids.length) result[match[1]] = uids;
+    });
+  return result;
+}
+
+function formatBlackList(blackList) {
+  if (!blackList || typeof blackList !== "object") return "";
+  return Object.entries(blackList)
+    .map(([key, uids]) => ({ key, uids: Array.isArray(uids) ? uids : [] }))
+    .filter((item) => item.uids.length > 0)
+    .map((item) => `${item.key}: ${item.uids.join(", ")}`)
+    .join("\n");
 }
 
 function shiftExpandedCloudAccounts(removedIndex) {
@@ -1936,6 +2257,8 @@ function collectConfig() {
         item[field.dataset.field] = field.value.trim();
       });
       item.cloud_games = collectAccountCloudGames(row);
+      const tasks = parseAccountTasks(row.querySelector("[data-account-tasks-value]")?.value || "");
+      if (tasks) item.tasks = tasks;
       item.name = (item.name || "").slice(0, 10);
       item._draft = row.dataset.draft === "1";
       return item;

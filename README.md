@@ -826,6 +826,43 @@ accounts:
     region: os
 ```
 
+### 账号级任务配置
+
+默认所有账号共用一份任务配置。需要让某个账号只跑部分任务时，在 Web 控制台的账号卡片上点「任务」，或在 `config.yaml` 里给该账号加一段 `tasks`：
+
+```yaml
+accounts:
+  - name: main
+    region: cn
+    tasks:
+      features:
+        game_checkin: true
+        cloud_game_checkin: false
+        bbs_tasks: true
+      games:
+        enabled: [genshin, starrail]
+        black_list:
+          genshin: ["100000001"]
+      cloud_games:
+        enabled: [genshin]
+      bbs:
+        checkin: true
+        read: true
+        like: true
+        share: true
+        cancel_like: true
+        forums: [5, 2]
+        post_limit: 5
+```
+
+规则：
+
+- `tasks` 是一份**覆盖**：写了哪段就覆盖全局同名配置，没写的字段继续用全局值；整块不写表示完全跟随全局（旧配置不用改）。
+- 支持 `features`、`games`、`cloud_games`、`bbs` 四段，结构和顶层同名配置一致；其中 `games.enabled`、`cloud_games.enabled`、`games.black_list`、`bbs.forums` 这类列表会整段替换，不做合并。
+- 云游戏签到和米游币任务只有国服账号生效，国际服账号即使打开也会跳过。
+- `tasks` 不含敏感信息，保存在 `config.yaml`；账号凭证仍在 `data/credentials.yaml`。
+- 在控制台把「单独配置这个账号的任务」关掉，就会删除该账号的 `tasks`，回到跟随全局。
+
 ### 游戏社区签到
 
 如果你想手动指定游戏，可以编辑：

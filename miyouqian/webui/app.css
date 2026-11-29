@@ -2936,3 +2936,10 @@ a.star-modal-cta svg {
 .shop-plan > .shop-plan-foot {
   padding: 4px 10px 6px;
 }
+
+/* 账号任务弹窗里的黑名单输入：一行一个游戏，等宽更好对齐 */
+.task-blacklist {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+}

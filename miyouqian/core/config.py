@@ -10,12 +10,17 @@ from typing import Any
 
 import yaml
 
+from .. import constants as c
 from .cookies import guess_uid
 from .device import normalize_device
 from .region import REGION_CN, REGION_OS, account_region, normalize_region
 
 SENSITIVE_ACCOUNT_FIELDS = ("cookie", "stuid", "stoken", "mid")
 SUPPORTED_CLOUD_GAME_KEYS = ("genshin", "zzz")
+# 账号级任务配置覆盖的四个配置段，结构和顶层同名配置一致
+TASK_SECTIONS = ("features", "games", "cloud_games", "bbs")
+TASK_FEATURE_KEYS = ("game_checkin", "cloud_game_checkin", "bbs_tasks")
+TASK_BBS_FLAGS = ("checkin", "read", "like", "share", "cancel_like")
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "enable": True,
@@ -147,6 +152,8 @@ def normalize_config(config: dict[str, Any]) -> None:
         if account["region"] == REGION_OS and not account["stuid"] and account.get("cookie"):
             # 国际服只有 cookie 一项凭证，UID 直接从里面取，手改凭证文件时也不用另填
             account["stuid"] = guess_uid(str(account["cookie"]))
+        # 账号级任务配置是可选的：整块缺省表示跟随全局
+        normalize_account_tasks(account)
     normalize_device(config)
     captcha = config.setdefault("captcha", {})
     captcha["channels"] = normalize_captcha_channels(captcha)
@@ -698,3 +705,127 @@ def resolve_storage_path(config_path: str | pathlib.Path, value: str) -> pathlib
     if path.is_absolute():
         return path
     return pathlib.Path(config_path).parent / path
+
+
+# ---------------------------------------------------------------------------
+# 账号级任务配置（accounts[].tasks）
+#
+# 结构和顶层的 features / games / cloud_games / bbs 一致，整块缺省表示"跟随全局"。
+# 这里只做白名单与类型收敛，真正的合并发生在 account_task_config()。
+# ---------------------------------------------------------------------------
+def _as_list(value: Any) -> list[Any]:
+    """把 YAML 或页面传来的值容错成列表：支持 list/tuple/set、逗号分隔字符串、单值。"""
+    if isinstance(value, (list, tuple, set)):
+        return list(value)
+    if isinstance(value, str):
+        return [part.strip() for part in value.replace("，", ",").split(",") if part.strip()]
+    if value is None:
+        return []
+    return [value]
+
+
+def normalize_account_tasks(account: dict[str, Any]) -> None:
+    """收敛账号自己的任务配置；没有任何有效字段时删除，回到"跟随全局"。"""
+    tasks = account.get("tasks")
+    if not isinstance(tasks, dict):
+        account.pop("tasks", None)
+        return
+    result: dict[str, Any] = {}
+
+    features = tasks.get("features")
+    if isinstance(features, dict):
+        cleaned = {
+            key: parse_bool(features.get(key))
+            for key in TASK_FEATURE_KEYS
+            if key in features
+        }
+        if cleaned:
+            result["features"] = cleaned
+
+    games = tasks.get("games")
+    if isinstance(games, dict):
+        cleaned_games: dict[str, Any] = {}
+        if "enabled" in games:
+            enabled = [str(key) for key in _as_list(games.get("enabled"))]
+            cleaned_games["enabled"] = [key for key in enabled if key in c.GAMES]
+        black_list = games.get("black_list")
+        if isinstance(black_list, dict):
+            cleaned_black: dict[str, list[str]] = {}
+            for game_key, raw_uids in black_list.items():
+                if str(game_key) not in c.GAMES:
+                    continue
+                uids = [str(uid).strip() for uid in _as_list(raw_uids) if str(uid).strip()]
+                if uids:
+                    cleaned_black[str(game_key)] = uids
+            if cleaned_black:
+                cleaned_games["black_list"] = cleaned_black
+        if cleaned_games:
+            result["games"] = cleaned_games
+
+    cloud_games = tasks.get("cloud_games")
+    if isinstance(cloud_games, dict) and "enabled" in cloud_games:
+        enabled = [str(key) for key in _as_list(cloud_games.get("enabled"))]
+        result["cloud_games"] = {"enabled": [key for key in enabled if key in c.CLOUD_GAMES]}
+
+    bbs = tasks.get("bbs")
+    if isinstance(bbs, dict):
+        cleaned_bbs: dict[str, Any] = {}
+        for key in TASK_BBS_FLAGS:
+            if key in bbs:
+                cleaned_bbs[key] = parse_bool(bbs.get(key))
+        if "forums" in bbs:
+            forums: list[int] = []
+            for raw in _as_list(bbs.get("forums")):
+                try:
+                    forum_id = int(raw)
+                except (TypeError, ValueError):
+                    continue
+                if forum_id in c.BBS_FORUMS:
+                    forums.append(forum_id)
+            cleaned_bbs["forums"] = forums
+        if "post_limit" in bbs:
+            cleaned_bbs["post_limit"] = max(parse_int(bbs.get("post_limit"), 5), 1)
+        if "delay_seconds" in bbs:
+            delays: list[float] = []
+            for raw in _as_list(bbs.get("delay_seconds")):
+                try:
+                    delays.append(max(float(raw), 0.0))
+                except (TypeError, ValueError):
+                    continue
+            if delays:
+                cleaned_bbs["delay_seconds"] = delays
+        if cleaned_bbs:
+            result["bbs"] = cleaned_bbs
+
+    if result:
+        account["tasks"] = result
+    else:
+        account.pop("tasks", None)
+
+
+def has_account_tasks(account: dict[str, Any]) -> bool:
+    tasks = account.get("tasks")
+    return isinstance(tasks, dict) and bool(tasks)
+
+
+def account_task_config(config: dict[str, Any], account: dict[str, Any]) -> dict[str, Any]:
+    """该账号实际生效的配置：全局配置打底，账号 tasks 里的四个配置段逐层覆盖。
+
+    没有独立配置时直接返回入参本身（省一次深拷贝）。有独立配置时返回副本，
+    但 device 仍然指回全局那一个对象——ensure_device_fp 写回的新 fp 必须留在原配置里。
+    """
+    tasks = account.get("tasks")
+    if not isinstance(tasks, dict) or not tasks:
+        return config
+    effective = copy.deepcopy(config)
+    for section in TASK_SECTIONS:
+        overlay = tasks.get(section)
+        if not isinstance(overlay, dict):
+            continue
+        base = effective.get(section)
+        effective[section] = merge_dict(
+            base if isinstance(base, dict) else {},
+            copy.deepcopy(overlay),
+        )
+    effective["device"] = config.get("device")
+    return effective
